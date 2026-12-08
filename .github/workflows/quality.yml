@@ -83,6 +83,7 @@ jobs:
         ANEXIA_TOKEN: ${{ secrets.ANEXIA_TOKEN }}
         ANEXIA_LOCATION_ID: 52b5f6b2fd3a4a7eaaedf1a7c019e9ea
         ANEXIA_VLAN_ID: a82e88deb074496e8e57d4413485d45d
+        ANX_PRE_CLEANUP_ENVIRONMENT: ${{ secrets.ANX_PRE_CLEANUP_ENVIRONMENT }}
 
   notify-on-error:
     runs-on: ubuntu-latest

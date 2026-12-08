@@ -10,8 +10,12 @@ import (
 
 	"github.com/anexia-it/terraform-provider-anxcloud/anxcloud/testutils/environment"
 	"go.anx.io/go-anxcloud/pkg/client"
+	"go.anx.io/go-anxcloud/pkg/core/tags"
+	"go.anx.io/go-anxcloud/pkg/ipam/address"
 	"go.anx.io/go-anxcloud/pkg/ipam/prefix"
 	testutil "go.anx.io/go-anxcloud/pkg/utils/test"
+	"go.anx.io/go-anxcloud/pkg/vlan"
+	"go.anx.io/go-anxcloud/pkg/vsphere"
 )
 
 func TestMain(m *testing.M) {
@@ -46,6 +50,12 @@ func cleanupEnvironment() {
 		return
 	}
 
+	//cleanup enabled
+	val, _ := os.LookupEnv("ANX_PRE_CLEANUP_ENVIRONMENT")
+	if val != "enabled" {
+		return
+	}
+
 	ctx := context.Background()
 
 	// Init client
@@ -54,6 +64,83 @@ func cleanupEnvironment() {
 		log.Fatalf("could not int client: %s", err.Error())
 		return
 	}
+
+	//run cleanups
+	cleanupTags(ctx, c)
+	cleanupVMs(ctx, c)
+	cleanupPrefixes(ctx, c)
+	cleanupIP(ctx, c)
+	cleanupVLANs(ctx, c)
+}
+
+func cleanupVMs(ctx context.Context, c client.Client) {
+	api := vsphere.NewAPI(c)
+	vms, err := api.VMList().Get(ctx, 1, 100)
+	if err != nil {
+		log.Fatalf("could not List VMs: %s", err.Error())
+	}
+
+	deletedVMs := map[string]bool{}
+	for _, vm := range vms {
+		if strings.Contains(vm.Name, "terraform-test") {
+			task, err := api.Provisioning().VM().Deprovision(ctx, vm.Identifier, false)
+			if err != nil {
+				log.Fatalf("could not delete VM '%s' %s", vm.Name, err.Error())
+			}
+			deletedVMs[task.Identifier] = true
+		}
+	}
+
+	//wait for vms to be deleted
+	start := time.Now()
+	for {
+		if time.Since(start) > time.Minute*10 {
+			log.Fatal("could not cleanup VMs after 10min")
+		}
+
+		if len(deletedVMs) == 0 {
+			return
+		}
+
+		time.Sleep(time.Second * 10)
+
+		for vm := range deletedVMs {
+			progress, err := api.Provisioning().Progress().Get(ctx, vm)
+			if err != nil {
+				log.Fatalf("could not get task progress '%s' %s",
+					vm, err.Error())
+			}
+			if progress.Progress == 100 {
+				delete(deletedVMs, vm)
+			}
+		}
+
+	}
+}
+
+func cleanupTags(ctx context.Context, c client.Client) {
+	api := tags.NewAPI(c)
+
+	serviceID := "ff543fc08b3149ee9a8c50ee018b15a6" //VMs
+
+	tags, err := api.List(ctx, 1, 100, "",
+		serviceID, "", "", false)
+	if err != nil {
+		log.Fatalf("could not List Tags: %s", err.Error())
+		return
+	}
+
+	for _, tag := range tags {
+		err = api.Delete(ctx, tag.Identifier, serviceID)
+		if err != nil {
+			log.Fatalf("could not delete tag '%s' %s",
+				tag.Identifier, err.Error())
+			return
+		}
+	}
+}
+
+func cleanupPrefixes(ctx context.Context, c client.Client) {
 	prefixAPI := prefix.NewAPI(c)
 
 	//get all
@@ -65,11 +152,11 @@ func cleanupEnvironment() {
 
 	//delete
 	for _, p := range prefixes {
-		deletePrefix(ctx, p, prefixAPI)
+		cleanupPrefix(ctx, p, prefixAPI)
 	}
 }
 
-func deletePrefix(ctx context.Context, prefix prefix.Summary,
+func cleanupPrefix(ctx context.Context, prefix prefix.Summary,
 	prefixAPI prefix.API) {
 
 	inf, err := prefixAPI.Get(ctx, prefix.ID)
@@ -98,6 +185,68 @@ func deletePrefix(ctx context.Context, prefix prefix.Summary,
 					prefix.CustomerDescription, err.Error())
 			}
 			return
+		}
+	}
+}
+
+func cleanupIP(ctx context.Context, c client.Client) error {
+	ipam := address.NewAPI(c)
+	addresses, err := ipam.List(ctx, 1, 10, "10.0.0.3")
+	if err != nil {
+		return err
+	}
+
+	//IP not found -> exit
+	if len(addresses) != 1 {
+		return nil
+	}
+
+	//IP found, start cleanup
+	addr := addresses[0]
+	err = ipam.Delete(ctx, addr.ID)
+	if err != nil {
+		return err
+	}
+
+	//wait for IP to be deleted
+	start := time.Now()
+	for {
+
+		//max wait time 10min
+		if time.Since(start) > time.Minute*10 {
+			log.Print("could not cleanupIP after 10min")
+			return nil
+		}
+
+		//check every 10sec
+		time.Sleep(time.Second * 10)
+
+		addresses, err := ipam.List(ctx, 1, 10, "10.0.0.3")
+		if err != nil {
+			return err
+		}
+
+		if len(addresses) == 0 {
+			return nil
+		}
+	}
+}
+
+func cleanupVLANs(ctx context.Context, c client.Client) {
+	api := vlan.NewAPI(c)
+
+	vlans, err := api.List(ctx, 1, 1000, "")
+	if err != nil {
+		log.Fatalf("could not list VLANs: %s", err.Error())
+	}
+
+	for _, vlan := range vlans {
+		if vlan.CustomerDescription == "tf-acc-test" {
+			err = api.Delete(ctx, vlan.Identifier)
+			if err != nil {
+				log.Fatalf("could not Delete VLAN %s %s",
+					vlan.Identifier, err.Error())
+			}
 		}
 	}
 }
