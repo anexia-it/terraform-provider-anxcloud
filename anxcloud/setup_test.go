@@ -189,23 +189,23 @@ func cleanupPrefix(ctx context.Context, prefix prefix.Summary,
 	}
 }
 
-func cleanupIP(ctx context.Context, c client.Client) error {
+func cleanupIP(ctx context.Context, c client.Client) {
 	ipam := address.NewAPI(c)
 	addresses, err := ipam.List(ctx, 1, 10, "10.0.0.3")
 	if err != nil {
-		return err
+		log.Fatalf("could not List IPs %s", err.Error())
 	}
 
 	//IP not found -> exit
 	if len(addresses) != 1 {
-		return nil
+		return
 	}
 
 	//IP found, start cleanup
 	addr := addresses[0]
 	err = ipam.Delete(ctx, addr.ID)
 	if err != nil {
-		return err
+		log.Fatalf("could not Delete IP %s", err.Error())
 	}
 
 	//wait for IP to be deleted
@@ -214,8 +214,7 @@ func cleanupIP(ctx context.Context, c client.Client) error {
 
 		//max wait time 10min
 		if time.Since(start) > time.Minute*10 {
-			log.Print("could not cleanupIP after 10min")
-			return nil
+			log.Fatal("could not cleanupIP after 10min")
 		}
 
 		//check every 10sec
@@ -223,11 +222,11 @@ func cleanupIP(ctx context.Context, c client.Client) error {
 
 		addresses, err := ipam.List(ctx, 1, 10, "10.0.0.3")
 		if err != nil {
-			return err
+			log.Fatalf("could not check IP: %s", err.Error())
 		}
 
 		if len(addresses) == 0 {
-			return nil
+			return
 		}
 	}
 }
@@ -241,7 +240,8 @@ func cleanupVLANs(ctx context.Context, c client.Client) {
 	}
 
 	for _, vlan := range vlans {
-		if vlan.CustomerDescription == "tf-acc-test" {
+		if vlan.CustomerDescription == "tf-acc-test" ||
+			strings.Contains(vlan.CustomerDescription, "vlan acceptance tests") {
 			err = api.Delete(ctx, vlan.Identifier)
 			if err != nil {
 				log.Fatalf("could not Delete VLAN %s %s",
